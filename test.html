@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Audio to (x,y,z) Data</title>
+    <style>
+      :root {
+        --bg: #0f1115;
+        --panel: #171a21;
+        --line: #2a2f3a;
+        --text: #e9eef7;
+        --muted: #9ca7ba;
+        --accent: #7aa2ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: Arial, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      .wrap {
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+      h1 {
+        font-size: 28px;
+      }
+      p {
+        color: var(--muted);
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 18px;
+        margin-top: 20px;
+      }
+      .row {
+        margin-bottom: 16px;
+      }
+      label {
+        color: var(--muted);
+      }
+      input,
+      select,
+      button,
+      textarea {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #0f131b;
+        color: var(--text);
+        padding: 10px;
+      }
+      button {
+        background: var(--accent);
+      }
+      button.secondary {
+        background: #253149;
+      }
+      .btns {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      textarea {
+        height: 300px;
+        font-family: monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>Audio → (x,y,z) Data</h1>
+      <p>Upload audio and convert into integer 3D data (0–100).</p>
+
+      <div class="panel">
+        <div class="row">
+          <label>Upload Audio</label>
+          <input id="fileInput" type="file" accept="audio/*" />
+        </div>
+
+        <div class="row">
+          <label>Frame Size</label>
+          <input id="frameSize" type="number" value="2048" />
+        </div>
+
+        <div class="row">
+          <label>Hop Size</label>
+          <input id="hopSize" type="number" value="1024" />
+        </div>
+
+        <div class="row">
+          <label>Mode</label>
+          <select id="mode">
+            <option value="feature">Feature</option>
+            <option value="timeline">Timeline</option>
+          </select>
+        </div>
+
+        <div class="btns">
+          <button id="runBtn">Analyze</button>
+          <button id="downloadBtn" class="secondary" disabled>
+            Download CSV
+          </button>
+        </div>
+
+        <div id="status">Waiting</div>
+
+        <table>
+          <tbody id="metaBody"></tbody>
+        </table>
+
+        <div class="row">
+          <label>CSV Output</label>
+          <textarea id="csvPreview" readonly></textarea>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const fileInput = document.getElementById("fileInput");
+      const runBtn = document.getElementById("runBtn");
+      const downloadBtn = document.getElementById("downloadBtn");
+      const frameSizeInput = document.getElementById("frameSize");
+      const hopSizeInput = document.getElementById("hopSize");
+      const modeSelect = document.getElementById("mode");
+      const statusEl = document.getElementById("status");
+      const csvPreview = document.getElementById("csvPreview");
+      const metaBody = document.getElementById("metaBody");
+
+      let csvText = "";
+
+      function normalize(arr) {
+        const min = Math.min(...arr);
+        const max = Math.max(...arr);
+        return arr.map((v) =>
+          Math.round(((v - min) / (max - min + 1e-12)) * 100),
+        );
+      }
+
+      function rms(frame) {
+        let sum = 0;
+        for (let v of frame) sum += v * v;
+        return Math.sqrt(sum / frame.length);
+      }
+
+      function zcr(frame) {
+        let c = 0;
+        for (let i = 1; i < frame.length; i++) {
+          if (frame[i - 1] * frame[i] < 0) c++;
+        }
+        return c / frame.length;
+      }
+
+      function centroid(frame, sr) {
+        let sum = 0,
+          weight = 0;
+        for (let i = 0; i < frame.length; i++) {
+          const f = (i * sr) / frame.length;
+          const mag = Math.abs(frame[i]);
+          sum += f * mag;
+          weight += mag;
+        }
+        return weight ? sum / weight : 0;
+      }
+
+      async function run() {
+        const file = fileInput.files[0];
+        if (!file) {
+          statusEl.textContent = "Please upload file";
+          return;
+        }
+
+        const ctx = new AudioContext();
+        const buffer = await ctx.decodeAudioData(await file.arrayBuffer());
+        const data = buffer.getChannelData(0);
+
+        const frame = Number(frameSizeInput.value);
+        const hop = Number(hopSizeInput.value);
+        const mode = modeSelect.value;
+
+        let xs = [],
+          ys = [],
+          zs = [];
+
+        for (let i = 0; i + frame < data.length; i += hop) {
+          const slice = data.slice(i, i + frame);
+          const r = rms(slice);
+          const c = centroid(slice, buffer.sampleRate);
+          const z = zcr(slice);
+
+          if (mode === "feature") {
+            xs.push(r);
+            ys.push(c);
+            zs.push(z);
+          } else {
+            xs.push(i / buffer.sampleRate);
+            ys.push(r);
+            zs.push(c);
+          }
+        }
+
+        xs = normalize(xs);
+        ys = normalize(ys);
+        zs = normalize(zs);
+
+        const lines = ["x,y,z"];
+        for (let i = 0; i < xs.length; i++) {
+          lines.push(`${xs[i]},${ys[i]},${zs[i]}`);
+        }
+
+        csvText = lines.join("\n");
+        csvPreview.value = csvText;
+
+        metaBody.innerHTML = `
+        <tr><td>Points</td><td>${xs.length}</td></tr>
+        <tr><td>Sample Rate</td><td>${buffer.sampleRate}</td></tr>
+      `;
+
+        downloadBtn.disabled = false;
+        statusEl.textContent = "Done";
+      }
+
+      runBtn.onclick = run;
+
+      downloadBtn.onclick = () => {
+        const blob = new Blob([csvText]);
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "data.csv";
+        a.click();
+      };
+    </script>
+  </body>
+</html>
